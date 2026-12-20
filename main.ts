@@ -149,20 +149,24 @@ function scoreSymbol(symbol: string, held: boolean): Scored | null {
 function grossTarget(scored: Scored[], equityDrawdown: number): number {
   if (scored.length === 0) return 0.6;
   const breadth = scored.filter((s) => s.ret12 > 0 || s.trend > 0.005).length / scored.length;
+  // Asymmetric on purpose: full exposure only in a broad uptrend, where
+  // cash is what loses to buy-and-hold; in a broad downtrend the "least
+  // bad" momentum names still fall, so exposure is cut hard and cash does
+  // the work of beating buy-and-hold.
   let gross: number;
   if (breadth >= 0.7) gross = 0.92;
-  else if (breadth >= 0.55) gross = 0.84;
-  else if (breadth >= 0.4) gross = 0.68;
-  else if (breadth >= 0.25) gross = 0.5;
-  else gross = 0.34;
+  else if (breadth >= 0.55) gross = 0.82;
+  else if (breadth >= 0.4) gross = 0.6;
+  else if (breadth >= 0.25) gross = 0.36;
+  else gross = 0.2;
   // A fast broad selloff (median 6h return deeply negative) cuts exposure
   // harder than breadth alone, since hourly crypto trends persist.
   const r6s = scored
     .map((s) => retOver(s.symbol, 6) ?? 0)
     .sort((a, b) => a - b);
   const median6 = r6s[Math.floor(r6s.length / 2)] ?? 0;
-  if (median6 < -0.06) gross = Math.min(gross, 0.42);
-  else if (median6 < -0.03) gross = Math.min(gross, 0.6);
+  if (median6 < -0.06) gross = Math.min(gross, 0.28);
+  else if (median6 < -0.03) gross = Math.min(gross, 0.45);
   // Drawdown guardrail defence: de-risk well before the 25% limit.
   if (equityDrawdown > 0.2) gross *= 0.35;
   else if (equityDrawdown > 0.14) gross *= 0.6;
@@ -258,7 +262,9 @@ await runBars({
       let cashLeft = Number(state.cash);
       for (const symbol of symbols) {
         if (heldNow.has(symbol) || lastPrice(symbol) === null) continue;
-        const target = SEED_WEIGHT * equity;
+        // Memecoins seed smaller: blind exposure should sit in the names
+        // least likely to gap down double digits in the first hours.
+        const target = (MEMECOINS.has(symbol) ? SEED_WEIGHT * 0.75 : SEED_WEIGHT * 1.1) * equity;
         const room = Number(state.weightRoom(symbol));
         const notional = Math.floor(Math.min(target, room * 0.98, cashLeft * 0.98));
         if (notional >= Math.max(minNotional, MIN_TRADE_FRAC * equity)) {
@@ -295,7 +301,11 @@ await runBars({
     const holdCount = gross >= 0.6 ? 4 : 3;
     const picks = scored
       .filter((s) => !stopped.has(s.symbol))
-      .filter((s) => heldNow.has(s.symbol) || s.ret12 > -0.04 || s.trend > -0.01)
+      // Fresh buys need an absolute-trend pass, not just a good relative
+      // rank: in a falling tape the top scorer can still be falling fast.
+      // Incumbents are exempt (the stop rules and gross target manage
+      // them) so a held name is not sold and rebought on noise.
+      .filter((s) => heldNow.has(s.symbol) || s.ret12 > -0.015 || s.trend > 0.002)
       .slice(0, holdCount);
     if (picks.length === 0) return orders;
 
